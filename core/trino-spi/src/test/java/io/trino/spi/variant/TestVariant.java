@@ -49,6 +49,7 @@ import java.util.stream.IntStream;
 import static io.airlift.slice.Slices.utf8Slice;
 import static io.airlift.slice.Slices.wrappedBuffer;
 import static io.trino.spi.variant.Header.arrayFieldOffsetSize;
+import static io.trino.spi.variant.Header.arrayHeader;
 import static io.trino.spi.variant.Header.arrayIsLarge;
 import static io.trino.spi.variant.Header.metadataHeader;
 import static io.trino.spi.variant.Header.objectFieldIdSize;
@@ -1411,6 +1412,57 @@ class TestVariant
 
         Map<String, Object> javaObject = Map.of("b", 2, "a", 1, "c", "three");
         assertThat(Variant.fromObject(javaObject).toObject()).isEqualTo(object.toObject());
+    }
+
+    @Test
+    void testDecodeRejectsContainerCountBeyondValue()
+    {
+        // Containers whose 4-byte count claims far more elements than the data holds
+        Slice object = Slices.allocate(5);
+        object.setByte(0, objectHeader(1, 1, true));
+        object.setInt(1, 1 << 24);
+        assertThatThrownBy(() -> VariantDecoder.decode(object, 0))
+                .isInstanceOf(IndexOutOfBoundsException.class)
+                .hasMessageStartingWith("Object header end ");
+        assertThatThrownBy(() -> VariantDecoder.decodeObjectHeader(object, 0))
+                .isInstanceOf(IndexOutOfBoundsException.class)
+                .hasMessageStartingWith("Object header end ");
+        assertThatThrownBy(() -> VariantDecoder.getObjectFieldOffset(EMPTY_METADATA, object, 0, utf8Slice("a")))
+                .isInstanceOf(IndexOutOfBoundsException.class)
+                .hasMessageStartingWith("Object header end ");
+
+        Slice array = Slices.allocate(5);
+        array.setByte(0, arrayHeader(1, true));
+        array.setInt(1, 1 << 24);
+        assertThatThrownBy(() -> VariantDecoder.decodeArray(array, 0))
+                .isInstanceOf(IndexOutOfBoundsException.class)
+                .hasMessageStartingWith("Array header end ");
+        assertThatThrownBy(() -> VariantDecoder.getArrayElementOffset(array, 0, 0))
+                .isInstanceOf(IndexOutOfBoundsException.class)
+                .hasMessageStartingWith("Array header end ");
+    }
+
+    @Test
+    void testDecodeRejectsObjectFieldOffsetOutsideValue()
+    {
+        // One field whose 4-byte value offset points before the values or past the end of the value
+        Metadata metadata = Metadata.of(List.of(utf8Slice("a")));
+        for (int fieldOffset : new int[] {-1, 2, Integer.MAX_VALUE}) {
+            Slice object = Slices.allocate(12);
+            object.setByte(0, objectHeader(1, 4, false));
+            object.setByte(1, 1);
+            object.setByte(2, 0);
+            object.setInt(3, fieldOffset);
+            object.setInt(7, 1);
+            object.setByte(11, primitiveHeader(PrimitiveType.NULL));
+            Class<? extends RuntimeException> expected = fieldOffset < 0 ? IllegalStateException.class : IndexOutOfBoundsException.class;
+            assertThatThrownBy(() -> VariantDecoder.decode(object, 0))
+                    .isInstanceOf(expected)
+                    .hasMessageStartingWith("Corrupt object field offset");
+            assertThatThrownBy(() -> VariantDecoder.getObjectFieldOffset(metadata, object, 0, 0))
+                    .isInstanceOf(expected)
+                    .hasMessageStartingWith("Corrupt object field offset");
+        }
     }
 
     @Test

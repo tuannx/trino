@@ -106,6 +106,15 @@ class TestMetadata
     }
 
     @Test
+    void testDictionarySizeBeyondMetadataRejected()
+    {
+        // 4-byte offsets and the largest dictionary size an offset can hold
+        assertThatThrownBy(() -> Metadata.from(wrappedBuffer(new byte[] {(byte) 0xC1, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x7F})))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("metadata is too short for dictionary offsets");
+    }
+
+    @Test
     void testEmptyFieldRejected()
     {
         assertThatThrownBy(() -> Metadata.of(List.of(utf8Slice(""))))
